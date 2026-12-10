@@ -1,8 +1,4 @@
-"""畫圖。需先執行 run_experiments.py。執行：python plot_figures.py
-
-fig_convergence.png  代表執行的搜尋過程圖（報告第六節）
-fig_trajectory_*.png 代表執行中無人機群的飛行軌跡（主題用圖）
-"""
+# 繪製代表執行收斂曲線與無人機飛行軌跡（需先執行 run_experiments.py）
 import csv
 import os
 
@@ -14,64 +10,79 @@ import config
 from algorithms import pso
 from problems import PROBLEMS
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-RES = os.path.join(HERE, "results")
-prob = config.REPRESENTATIVE["problem"]
-run = config.REPRESENTATIVE["run"]
-seed = config.SEEDS[run - 1]
-SHOW_ROUNDS = 25
+base_dir = os.path.dirname(os.path.abspath(__file__))
+result_dir = os.path.join(base_dir, "results")
+
+target_prob = config.REPRESENTATIVE["problem"]
+target_run = config.REPRESENTATIVE["run"]
+target_seed = config.SEEDS[target_run - 1]
+SHOW_ROUNDS = 25  # 僅繪製前 25 輪軌跡，避免路徑過密
 
 
-def convergence():
+def plot_convergence():
     curves = {}
-    with open(os.path.join(RES, "curves.csv"), encoding="utf-8-sig") as fp:
-        for r in csv.DictReader(fp):
-            if r["problem"] == prob and int(r["run"]) == run:
-                curves.setdefault(r["condition"], []).append(float(r["best_so_far"]))
+    csv_path = os.path.join(result_dir, "curves.csv")
+    with open(csv_path, encoding="utf-8-sig") as file:
+        for row in csv.DictReader(file):
+            if row["problem"] == target_prob and int(row["run"]) == target_run:
+                cond = row["condition"]
+                if cond not in curves:
+                    curves[cond] = []
+                curves[cond].append(float(row["best_so_far"]))
+
     plt.figure(figsize=(7, 4.5))
-    for cond, ys in curves.items():
-        plt.plot(range(1, len(ys) + 1), ys, label=cond,
-                 linestyle="--" if cond == "Random" else "-")
+    for cond, values in curves.items():
+        line_style = "--" if cond == "Random" else "-"
+        plt.plot(range(1, len(values) + 1), values, label=cond, linestyle=line_style)
+
     plt.yscale("symlog", linthresh=1e-6)
     plt.xlabel("Evaluations")
     plt.ylabel("Best value so far")
-    plt.title(f"{prob}, run {run} (PSO seed {seed}, Random seed {config.RANDOM_SEEDS[run - 1]})")
+    rand_seed = config.RANDOM_SEEDS[target_run - 1]
+    plt.title(f"{target_prob}, run {target_run} (PSO seed {target_seed}, Random seed {rand_seed})")
     plt.legend()
     plt.grid(alpha=0.3)
     plt.tight_layout()
-    plt.savefig(os.path.join(RES, "fig_convergence.png"), dpi=150)
+    plt.savefig(os.path.join(result_dir, "fig_convergence.png"), dpi=150)
     plt.close()
 
 
-def trajectory():
-    f, lo, hi, opt = PROBLEMS[prob]
-    n = 120
-    xs = [lo + (hi - lo) * i / (n - 1) for i in range(n)]
-    Z = [[f(x, y) for x in xs] for y in xs]
-    for value in config.COMPARE_VALUES:
-        params = dict(config.FIXED, **{config.COMPARE_PARAM: value})
-        _, traj = pso(f, lo, hi, seed, config.BUDGET, **params, record_trajectory=True)
+def plot_trajectory():
+    func, low, high, opt_pos = PROBLEMS[target_prob]
+
+    grid_size = 120
+    grid_x = [low + (high - low) * i / (grid_size - 1) for i in range(grid_size)]
+    grid_z = [[func(x, y) for x in grid_x] for y in grid_x]
+
+    for val in config.COMPARE_VALUES:
+        params = config.FIXED.copy()
+        params[config.COMPARE_PARAM] = val
+        _, traj = pso(func, low, high, target_seed, config.BUDGET, **params, record_trajectory=True)
+
         plt.figure(figsize=(5.5, 5))
-        plt.contourf(xs, xs, Z, levels=30, cmap="Greys_r", alpha=0.6)
-        traj = traj[:SHOW_ROUNDS + 1]  # 只畫前幾輪，否則線太密看不清
-        n_drones = len(traj[0])
-        for b in range(n_drones):
-            px = [step[b][0] for step in traj]
-            py = [step[b][1] for step in traj]
-            plt.plot(px, py, linewidth=0.7, alpha=0.7)
-            plt.scatter(px[0], py[0], s=10, color="tab:blue", zorder=3)
-            plt.scatter(px[-1], py[-1], s=14, color="tab:orange", zorder=3)
-        plt.scatter(*opt, marker="*", s=180, color="red", zorder=4, label="survivor (optimum)")
-        plt.xlim(lo, hi)
-        plt.ylim(lo, hi)
-        plt.title(f"Drone paths, first {SHOW_ROUNDS} rounds: {prob}, {config.COMPARE_PARAM}={value}", fontsize=9)
+        plt.contourf(grid_x, grid_x, grid_z, levels=30, cmap="Greys_r", alpha=0.6)
+
+        traj = traj[:SHOW_ROUNDS + 1]
+        num_drones = len(traj[0])
+        for drone_idx in range(num_drones):
+            path_x = [step[drone_idx][0] for step in traj]
+            path_y = [step[drone_idx][1] for step in traj]
+            plt.plot(path_x, path_y, linewidth=0.7, alpha=0.7)
+            plt.scatter(path_x[0], path_y[0], s=10, color="tab:blue", zorder=3)
+            plt.scatter(path_x[-1], path_y[-1], s=14, color="tab:orange", zorder=3)
+
+        plt.scatter(opt_pos[0], opt_pos[1], marker="*", s=180, color="red", zorder=4, label="survivor (optimum)")
+        plt.xlim(low, high)
+        plt.ylim(low, high)
+        plt.title(f"Drone paths, first {SHOW_ROUNDS} rounds: {target_prob}, {config.COMPARE_PARAM}={val}", fontsize=9)
         plt.legend(loc="upper right", fontsize=8)
         plt.tight_layout()
-        plt.savefig(os.path.join(RES, f"fig_trajectory_{config.COMPARE_PARAM}_{value}.png"), dpi=150)
+        save_name = f"fig_trajectory_{config.COMPARE_PARAM}_{val}.png"
+        plt.savefig(os.path.join(result_dir, save_name), dpi=150)
         plt.close()
 
 
 if __name__ == "__main__":
-    convergence()
-    trajectory()
-    print("圖已輸出至", RES)
+    plot_convergence()
+    plot_trajectory()
+    print("圖表已輸出至", result_dir)

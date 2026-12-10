@@ -1,8 +1,4 @@
-"""PSO（主要方法）與隨機搜尋（對照方法）。
-
-兩者共用同一個 Evaluator：每計算一次完整候選解 (x, y) 的目標值就計一次，
-初始化也算在預算內。curve[i] = 第 i+1 次評估後「截至當時」的最佳值。
-"""
+# PSO 與隨機搜尋實作
 import random
 
 
@@ -18,71 +14,105 @@ class Evaluator:
     def __call__(self, x, y):
         if self.count >= self.budget:
             raise RuntimeError("超過評估預算")
-        v = self.func(x, y)
+        val = self.func(x, y)
         self.count += 1
-        if v < self.best_value:
-            self.best_value = v
+        if val < self.best_value:
+            self.best_value = val
             self.best_pos = (x, y)
         self.curve.append(self.best_value)
-        return v
+        return val
 
 
-def handle_boundary(x, v, lo, hi):
-    """超界處理：位置截回邊界，該維速度反向（無人機碰到搜救區邊界就折返）。"""
-    if x < lo or x > hi:
-        return max(lo, min(hi, x)), -v
+def handle_boundary(x, v, low, high):
+    # 超出範圍時截回邊界並將該維速度反向
+    if x < low or x > high:
+        clamped_x = max(low, min(high, x))
+        return clamped_x, -v
     return x, v
 
 
-def pso(func, lo, hi, seed, budget, n_particles, w, c1, c2, vmax_ratio,
+def pso(func, low, high, seed, budget, n_particles, w, c1, c2, vmax_ratio,
         record_trajectory=False):
     if budget % n_particles != 0:
-        raise ValueError("BUDGET 必須能被粒子數整除")
-    rng = random.Random(seed)
-    ev = Evaluator(func, budget)
-    vmax = (hi - lo) * vmax_ratio
+        raise ValueError("budget 必須能被粒子數整除")
+
+    rand = random.Random(seed)
+    evaluator = Evaluator(func, budget)
+    vmax = (high - low) * vmax_ratio
     dim = 2
 
-    # 1. 初始化：位置在範圍內均勻抽樣，速度在 ±vmax 內均勻抽樣
-    pos = [[rng.uniform(lo, hi) for _ in range(dim)] for _ in range(n_particles)]
-    vel = [[rng.uniform(-vmax, vmax) for _ in range(dim)] for _ in range(n_particles)]
-    val = [ev(*p) for p in pos]
-    pbest = [p[:] for p in pos]
-    pbest_val = val[:]
-    g = min(range(n_particles), key=lambda i: pbest_val[i])
-    gbest, gbest_val = pbest[g][:], pbest_val[g]
+    # 初始化位置與速度
+    positions = []
+    for _ in range(n_particles):
+        pos = [rand.uniform(low, high) for _ in range(dim)]
+        positions.append(pos)
 
-    trajectory = [[p[:] for p in pos]] if record_trajectory else None
+    velocities = []
+    for _ in range(n_particles):
+        vel = [rand.uniform(-vmax, vmax) for _ in range(dim)]
+        velocities.append(vel)
 
-    # 2. 迭代：每輪先固定本輪的群體最佳，再更新全部粒子
-    rounds = budget // n_particles - 1
-    for _ in range(rounds):
-        g_fixed = gbest[:]
+    values = []
+    for pos in positions:
+        values.append(evaluator(pos[0], pos[1]))
+
+    pbest = [pos.copy() for pos in positions]
+    pbest_val = values.copy()
+
+    best_idx = 0
+    for i in range(1, n_particles):
+        if pbest_val[i] < pbest_val[best_idx]:
+            best_idx = i
+    gbest = pbest[best_idx].copy()
+    gbest_val = pbest_val[best_idx]
+
+    trajectory = None
+    if record_trajectory:
+        trajectory = [[pos.copy() for pos in positions]]
+
+    # 迭代更新（扣除初始化 1 輪）
+    num_rounds = budget // n_particles - 1
+    for _ in range(num_rounds):
+        round_gbest = gbest.copy()  # 同步更新：固定本輪參考的 gbest
+
         for i in range(n_particles):
             for d in range(dim):
-                r1, r2 = rng.random(), rng.random()
-                v = (w * vel[i][d]
-                     + c1 * r1 * (pbest[i][d] - pos[i][d])
-                     + c2 * r2 * (g_fixed[d] - pos[i][d]))
-                v = max(-vmax, min(vmax, v))          # 速度上限
-                x = pos[i][d] + v
-                pos[i][d], vel[i][d] = handle_boundary(x, v, lo, hi)
-            f = ev(*pos[i])
-            if f < pbest_val[i]:
-                pbest[i], pbest_val[i] = pos[i][:], f
-                if f < gbest_val:
-                    gbest, gbest_val = pos[i][:], f
+                r1 = rand.random()
+                r2 = rand.random()
+                new_v = (
+                    w * velocities[i][d]
+                    + c1 * r1 * (pbest[i][d] - positions[i][d])
+                    + c2 * r2 * (round_gbest[d] - positions[i][d])
+                )
+                if new_v > vmax:
+                    new_v = vmax
+                elif new_v < -vmax:
+                    new_v = -vmax
+
+                new_x = positions[i][d] + new_v
+                positions[i][d], velocities[i][d] = handle_boundary(new_x, new_v, low, high)
+
+            score = evaluator(positions[i][0], positions[i][1])
+            if score < pbest_val[i]:
+                pbest[i] = positions[i].copy()
+                pbest_val[i] = score
+                if score < gbest_val:
+                    gbest = positions[i].copy()
+                    gbest_val = score
+
         if record_trajectory:
-            trajectory.append([p[:] for p in pos])
+            trajectory.append([pos.copy() for pos in positions])
 
-    assert ev.count == budget, ev.count
-    return ev, trajectory
+    assert evaluator.count == budget
+    return evaluator, trajectory
 
 
-def random_search(func, lo, hi, seed, budget):
-    rng = random.Random(seed)
-    ev = Evaluator(func, budget)
+def random_search(func, low, high, seed, budget):
+    rand = random.Random(seed)
+    evaluator = Evaluator(func, budget)
     for _ in range(budget):
-        ev(rng.uniform(lo, hi), rng.uniform(lo, hi))
-    assert ev.count == budget
-    return ev
+        rx = rand.uniform(low, high)
+        ry = rand.uniform(low, high)
+        evaluator(rx, ry)
+    assert evaluator.count == budget
+    return evaluator
